@@ -4,7 +4,7 @@
 
 'use strict';
 
-const APP_VERSION = '0.1.9';
+const APP_VERSION = '1.0.0';
 const KEY = {
   token: 'cau.token',
   data: 'cau.data',
@@ -20,9 +20,9 @@ const DAY_CN = ['一', '二', '三', '四', '五', '六', '日'];
    实际的取回逻辑在 localapi.js 的 /api/update（走原生 HTTP，免 CORS）。
    下载走 GitHub Releases 固定链接 —— 附件名必须纯 ASCII，
    中文文件名会被 GitHub 改名，链接就对不上了。 */
-const RELEASE_PAGE = 'https://github.com/k1ng-le0/campus/releases/latest';
+const RELEASE_PAGE = 'https://github.com/k1ng-le0/campus-app/releases/latest';
 const apkUrl = (v) =>
-  'https://github.com/k1ng-le0/campus/releases/latest/download/caucampus-v' + v + '.apk';
+  'https://github.com/k1ng-le0/campus-app/releases/download/v' + v + '/caucampus-v' + v + '.apk';
 const IN_APP = !!(window.Android && typeof window.Android.req2 === 'function');
 const DEFAULT_TIMES = [
   ['08:00', '09:50'],

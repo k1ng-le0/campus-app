@@ -1,4 +1,4 @@
-package com.hobson.caucampus;
+package io.github.k1ngle0.campusapp;
 
 import android.content.Context;
 import android.content.SharedPreferences;

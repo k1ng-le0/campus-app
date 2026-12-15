@@ -1,4 +1,4 @@
-package com.hobson.caucampus;
+package io.github.k1ngle0.campusapp;
 
 import android.app.Application;
 import android.content.Context;

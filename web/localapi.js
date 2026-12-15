@@ -647,8 +647,8 @@
      经常连不上，jsdelivr 的 CDN 一般通；按顺序试，成功一个就用。
      CDN 有几小时缓存，对「提醒有新版」这个用途无所谓 —— 它只提醒不强装。 */
   var UPDATE_SOURCES = [
-    'https://raw.githubusercontent.com/k1ng-le0/campus/main/version.json',
-    'https://cdn.jsdelivr.net/gh/k1ng-le0/campus@main/version.json'
+    'https://raw.githubusercontent.com/k1ng-le0/campus-app/main/version.json',
+    'https://cdn.jsdelivr.net/gh/k1ng-le0/campus-app@main/version.json'
   ];
 
   async function checkUpdateRemote() {

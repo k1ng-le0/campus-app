@@ -7,11 +7,13 @@
 
 ## 安装和首次同步
 
-1. 打开 [GitHub Releases](https://github.com/k1ng-le0/campus/releases/latest)，在 **Assets** 下下载 `caucampus-vX.Y.Z.apk`。应用支持 Android 6.0 及以上版本。
+1. 打开 [GitHub Releases](https://github.com/k1ng-le0/campus-app/releases/latest)，在 **Assets** 下下载 `caucampus-vX.Y.Z.apk`。应用支持 Android 6.0 及以上版本。
 2. 打开 APK，按系统提示完成安装。
 3. 连接校园网或学校 VPN。在应用底部打开「我的 → 绑定教务账号」，输入平时登录 `newjw.cau.edu.cn` 的学号和密码。绑定成功后会自动同步一次。
 
 随后可点「我的 → 同步教务数据」，也可以点「课表」或「学业」右上角的刷新按钮。离线时可查看上次同步的课表、考试和成绩。
+
+v1.0.0 可以与旧版 Android 应用同时安装。两个版本各自保存本地数据，首次打开新版时请重新绑定教务账号。
 
 ## 日常使用
 
@@ -32,11 +34,11 @@
 
 Android 版的「公告」页顶部有「综合服务平台 · 通知公告」入口。首次使用时点进去，在学校页面登录，返回应用查看同步结果。提示登录过期时，从同一入口重新登录即可。网页版通过浏览器打开综合服务平台。
 
-从 0.1.9 起，Android 版会在启动、回到前台或进入「公告」页时尝试自动同步门户通知，自动同步间隔至少 10 分钟。点公告页右上角的刷新按钮也会尝试更新公开通知和门户通知。各版本变更见 [更新记录](RELEASE-NOTES.md)。
+Android 版会在启动、回到前台或进入「公告」页时尝试自动同步门户通知，自动同步间隔至少 10 分钟。点公告页右上角的刷新按钮也会尝试更新公开通知和门户通知。各版本变更见 [更新记录](RELEASE-NOTES.md)。
 
 ## 在 Windows 上运行网页版
 
-1. 从 [GitHub 仓库](https://github.com/k1ng-le0/campus) 下载源码并解压，或运行 `git clone https://github.com/k1ng-le0/campus.git`。
+1. 从 [GitHub 仓库](https://github.com/k1ng-le0/campus-app) 下载源码并解压，或运行 `git clone https://github.com/k1ng-le0/campus-app.git`。
 2. 安装 Python，建议使用 3.11 或更新版本。在项目目录打开 PowerShell 并安装依赖。
 
    ```powershell
@@ -57,7 +59,7 @@ Android 版的「公告」页顶部有「综合服务平台 · 通知公告」�
 | 教务网页突然要求重新登录 | 教务系统可能只保留一处有效会话。应用同步和网页登录相互影响时，重新登录当前要用的一端即可。 |
 | 考试列表为空 | 检查所选学期，再到教务系统确认排考是否已经公布。公布后，在「学业」页刷新。 |
 | 网页提示「没有访问凭证」 | 用启动窗口显示的完整地址重新打开页面，包含 `?k=…`。手机端连不上时，再确认两台设备在同一个局域网。 |
-| 想更新 Android 应用 | 点「我的 → 检查更新」，或从 [GitHub Releases](https://github.com/k1ng-le0/campus/releases/latest) 下载。覆盖更新需要新旧 APK 使用同一签名。若系统提示签名冲突，先保留现有应用和本机数据。 |
+| 想更新 Android 应用 | 点「我的 → 检查更新」，或从 [GitHub Releases](https://github.com/k1ng-le0/campus-app/releases/latest) 下载。覆盖更新需要新旧 APK 使用同一应用 ID 和签名。 |
 
 ## 账号与数据
 
@@ -83,4 +85,4 @@ python android/build_apk.py
 | [`jw_client.py`](jw_client.py)、[`notice_campus.py`](notice_campus.py) | 教务数据和公开公告的获取与解析。 |
 | [`android/`](android/) | Android 外壳、凭据存储、门户同步和 APK 构建。 |
 
-问题可提交到 [GitHub Issues](https://github.com/k1ng-le0/campus/issues)。附上使用平台、应用版本和复现步骤，截图请遮住学号、姓名和访问凭证。
+问题可提交到 [GitHub Issues](https://github.com/k1ng-le0/campus-app/issues)。附上使用平台、应用版本和复现步骤，截图请遮住学号、姓名和访问凭证。

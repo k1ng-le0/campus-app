@@ -36,9 +36,9 @@ WEB = MOBILE / "web"
 BUILD = HERE / "build"
 DIST = HERE / "dist"
 
-VERSION_NAME = "0.1.9"
-VERSION_CODE = 10
-PKG = "com.hobson.caucampus"
+VERSION_NAME = "1.0.0"
+VERSION_CODE = 11
+PKG = "io.github.k1ngle0.campusapp"
 MIN_SDK = 23
 TARGET_SDK = 33
 
@@ -133,8 +133,8 @@ def check_consistency():
     if got != VERSION_NAME:
         bad.append("app.js 的 APP_VERSION 是 %s，应为 %s" % (got, VERSION_NAME))
 
-    java = (HERE / "src" / "com" / "hobson" / "caucampus" / "MainActivity.java"
-            ).read_text(encoding="utf-8")
+    main_activity = HERE / "src" / Path(*PKG.split(".")) / "MainActivity.java"
+    java = main_activity.read_text(encoding="utf-8")
     m = re.search(r"CauCampus/([\d.]+)", java)
     got = m.group(1) if m else "(找不到)"
     if got != VERSION_NAME:
