@@ -107,6 +107,10 @@
           if (clean.length < 4) continue;
         }
 
+        // 列表里的文字常被截成「…」，完整标题在 title 属性里
+        var full = (best.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+        if (full.length >= bestT.length && full.length >= 6) bestT = full;
+
         var url = best.href;
         if (!url || seen[url]) continue;
         seen[url] = 1;

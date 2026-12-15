@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
      *    再跟 app.js / version.json 对账。改版本号时这里必须跟着改，
      *    而且**不能删掉这段字符串**（正则找不到会直接判构建失败）。
      */
-    public static final String UA_TAG = " CauCampus/0.1.8";
+    public static final String UA_TAG = " CauCampus/0.1.9";
 
     private WebView web;
 
@@ -167,18 +167,38 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 从「校内通知」那个窗口回来时，让网页重画一次公告页。
+     * 回到前台时：①让网页重画一次公告页；②静默同步一次门户通知。
      *
-     * 门户窗口在后台可能已经抓到了新通知（存进 SharedPreferences），
-     * 不重画的话用户回来看到的还是旧列表，会以为没同步上。
-     * 网页里那个钩子不存在（老版本 / 网页版）就什么都不做。
+     * 以前门户通知只能靠用户自己「打开门户 → 登录 → 点校园信息」，
+     * 现在这里自动跑：用 WebView 已有的登录 cookie 直接调门户接口，
+     * 不弹窗、不打扰。会话过期才需要用户手动登录一次。
+     *
+     * 🔴 节流 10 分钟：每次切回前台都打一遍学校服务器既没必要也不礼貌。
      */
     @Override
     protected void onResume() {
         super.onResume();
-        if (web != null) {
-            web.evaluateJavascript("window.appPortalSynced && window.appPortalSynced()", null);
-        }
+        if (web == null) return;
+        web.evaluateJavascript("window.appPortalSynced && window.appPortalSynced()", null);
+
+        // 节流交给 PortalSync（10 分钟内不重复打学校服务器）。
+        // cookie 必须在 UI 线程取，syncAsync* 会在这里先取好再开线程。
+        PortalSync.syncAsyncWithFallback(this, true, new PortalSync.Callback() {
+            @Override
+            public void done(final PortalSync.Result r) {
+                if (web == null) return;
+                // 🔴 失败也要交给网页：needLogin 必须让它显示「登录一次」，
+                //    否则用户只看到空列表，不知道为什么。
+                web.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        web.evaluateJavascript("(function(){try{window.appPortalSynced(" +
+                                org.json.JSONObject.quote(r.toJson()) +
+                                ");}catch(e){}})()", null);
+                    }
+                });
+            }
+        });
     }
 
     @Override

@@ -2,6 +2,8 @@ package com.hobson.caucampus;
 
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
@@ -309,22 +311,68 @@ public class NativeBridge {
     }
 
     /**
-     * 读门户那边同步下来的校内通知。返回 `{"at":秒,"items":[...]}`，没同步过返回空串。
+     * 读门户那边同步下来的校内通知。返回 `{"at":秒,"state":"ok|needlogin|none","items":[...]}`。
      *
-     * 🔴 这份数据是 PortalActivity 里注入脚本抓的（见 res/raw/portal_scrape.js）。
-     *    抓不到就是空串 —— 界面必须按「没有」处理，不许编数据。
+     * 🔴 这份数据有两个来源：PortalSync 直接调门户接口（首选，静默），
+     *    或 PortalActivity 里注入脚本抓 DOM（接口走不通时兜底）。
+     *    抓不到就是空数组 —— 界面必须按「没有」处理，不许编数据。
      */
     @JavascriptInterface
     public String loadPortalNotices() {
         try {
-            android.content.SharedPreferences p = web.getContext()
-                    .getSharedPreferences("caucampus", android.content.Context.MODE_PRIVATE);
-            String items = p.getString("portal.notices", "");
-            if (items == null || items.isEmpty()) return "";
-            long at = p.getLong("portal.at", 0);
-            return "{\"at\":" + at + ",\"items\":" + items + "}";
+            return PortalSync.load();
         } catch (Throwable t) {
+            return "{\"at\":0,\"items\":[],\"state\":\"none\"}";
+        }
+    }
+
+    /**
+     * 静默同步一次门户通知（不弹任何窗口）。
+     *
+     * 返回值立刻给：
+     *   `{"ok":true,"pending":true}`  真的发起了，结果稍后走 `window.appPortalSynced`
+     *   `{"ok":true,"pending":false}` 被节流跳过，不会有回调（界面别等）
+     *   `{"ok":false,"error":...}`    起不来
+     * 理由和 req2 一样：同步要几秒，JS 同步等会把整页僵住。
+     */
+    @JavascriptInterface
+    public String syncPortalNotices() {
+        try {
+            // 用户手动点刷新 → 不节流，立刻真跑
+            boolean started = PortalSync.syncAsyncWithFallback(
+                    web.getContext(), false, new PortalSync.Callback() {
+                        @Override
+                        public void done(final PortalSync.Result r) {
+                            final String js = "(function(){try{window.appPortalSynced&&window.appPortalSynced(" +
+                                    JSONObject.quote(r.toJson()) + ");}catch(e){}})()";
+                            web.post(new Runnable() {
+                                @Override
+                                public void run() { web.evaluateJavascript(js, null); }
+                            });
+                        }
+                    });
+            return "{\"ok\":true,\"pending\":" + started + "}";
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"error\":" + JSONObject.quote(String.valueOf(t)) + "}";
+        }
+    }
+
+    /**
+     * 打开门户窗口，**直接落在通知公告列表页**（不用用户再点「校园信息」）。
+     *
+     * `silent=true` 时不显示窗口，纯粹为了触发一次 DOM 抓取（接口兜底路径）。
+     */
+    @JavascriptInterface
+    public String openPortalNotices(boolean silent) {
+        try {
+            Intent it = new Intent(web.getContext(), PortalActivity.class);
+            it.putExtra(PortalActivity.EXTRA_URL, PortalSync.NOTICE_URL);
+            if (silent) it.putExtra(PortalActivity.EXTRA_SILENT, true);
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            web.getContext().startActivity(it);
             return "";
+        } catch (Throwable t) {
+            return "fail: " + t;
         }
     }
 

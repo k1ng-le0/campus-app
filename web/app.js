@@ -4,7 +4,7 @@
 
 'use strict';
 
-const APP_VERSION = '0.1.8';
+const APP_VERSION = '0.1.9';
 const KEY = {
   token: 'cau.token',
   data: 'cau.data',
@@ -446,7 +446,12 @@ function switchTab(name) {
   showPage(name);
   if (name === 'schedule') { renderSchedule(); window.scrollTo(0, 0); }
   if (name === 'study') { renderStudy(); window.scrollTo(0, 0); }
-  if (name === 'notice') { renderNotice(); window.scrollTo(0, 0); }
+  if (name === 'notice') {
+    renderNotice();
+    // 进公告页顺手同步一次门户通知（原生会节流，不会每次都打学校服务器）
+    syncPortalNotices();
+    window.scrollTo(0, 0);
+  }
   if (name === 'me') { renderMe(); window.scrollTo(0, 0); }
 }
 
@@ -1003,38 +1008,83 @@ function renderCredit() {
 
 // ------------------------------------------------------------------ 公告
 
+/* 综合服务平台（one.cau.edu.cn）的校内通知，由原生层静默同步下来。
+   状态有三种，界面上要分开说 —— 混成一句「没有通知」是最误导的：
+     ok        同步到了，显示列表
+     needlogin 登录过期了，得用户点一下重新登录（之后又是全自动）
+     none      从没同步过（还没绑定 / 新装）
+   `syncing` 是本地状态：原生那边正在跑，先别下结论。 */
+let PORTAL_SYNCING = false;
+
+function portalNotices() {
+  try {
+    if (!window.Android || typeof window.Android.loadPortalNotices !== 'function') return null;
+    const raw = window.Android.loadPortalNotices();
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    if (!o) return null;
+    if (!o.items) o.items = [];
+    return o;
+  } catch (e) { return null; }
+}
+
+/* 门户通知那块的标题文案。把「为什么没有」说清楚，别让用户猜。 */
+function portalHint(pn) {
+  if (PORTAL_SYNCING) return '正在自动同步…';
+  const st = (pn && pn.state) || 'none';
+  if (st === 'needlogin') return '登录已过期，点这里重新登录一次（之后自动同步）';
+  if (pn && pn.items && pn.items.length) {
+    return '已同步 ' + pn.items.length + ' 条 · ' + fmtAgo(pn.at || 0) + ' · 点这里打开门户';
+  }
+  if (st === 'ok') return '已连接门户 · 暂时没有新通知';
+  return '点这里登录一次综合服务平台，之后 App 会自动同步通知';
+}
+
 function renderNotice() {
   const body = $('noticeBody');
+  /* 🔴 门户通知不能等公开通知：公开页是外网（校园网外常常连不上），
+     门户通知是本机已经同步好的数据。以前这里 `!NOTICE` 就直接 return，
+     结果公开页慢/失败时，明明有门户通知也一条都不显示。 */
   if (!NOTICE) {
-    body.innerHTML = '<div class="notice-loading">正在取学校通知…</div>';
+    const pn0 = portalNotices();
+    const hasPortal = !!(pn0 && pn0.items && pn0.items.length);
+    if (!hasPortal) {
+      body.innerHTML = '<div class="notice-loading">正在取学校通知…</div>';
+    } else {
+      body.innerHTML = '';
+    }
     loadNotice(false);
-    return;
+    if (!hasPortal) return;
   }
-  const d = NOTICE.data || {};
+  const d = (NOTICE && NOTICE.data) || {};
   const items = d.items || [];
-  /* 校内通知（实验室管理处 / 团委 / 图书馆 / 基建处那些）只在综合服务平台里，
-     要登录才能看。App 里在门户那个 WebView 登录一次，它会把列表抓回来存本机，
-     这里读出来排在最上面；网页版没有这个能力，读到空就不显示。 */
   const pn = portalNotices();
-  let html = '<button class="notice-portal" data-action="portal">' +
-    '<span class="notice-portal-t">校内通知（综合服务平台）</span>' +
-    '<span class="notice-portal-s">' + esc(pn
-      ? '已同步 ' + pn.items.length + ' 条 · ' + fmtAgo(pn.at || 0) + ' · 点这里打开门户'
-      : '实验室管理处 / 团委 / 图书馆 / 基建处这些通知在门户里，登录一次就能同步过来') +
-    '</span></button>';
-  if (pn) {
-    html += '<div class="hint tiny" style="padding:2px 4px 8px">校内通知 · ' +
-      pn.items.length + ' 条 · 同步于 ' + fmtAgo(pn.at || 0) + '</div>';
-    pn.items.forEach((it) => {
+  const pnItems = (pn && pn.items) || [];
+  const needLogin = !!(pn && pn.state === 'needlogin');
+
+  /* 综合服务平台的通知排在**最上面**：用户要的就是它。
+     其余公开页面（学校主页 / 本科生院）退到下面当补充。 */
+  let html = '<button class="notice-portal' + (needLogin ? ' need-login' : '') +
+    '" data-action="portal">' +
+    '<span class="notice-portal-t">综合服务平台 · 通知公告</span>' +
+    '<span class="notice-portal-s">' + esc(portalHint(pn)) + '</span>' +
+    '</button>';
+
+  if (pnItems.length) {
+    pnItems.forEach((it) => {
       html += '<button class="notice-row" data-portal="' + escAttr(it.url) + '">' +
         '<div class="notice-title">' + esc(it.title) + '</div>' +
         '<div class="notice-meta"><span>' + esc(it.date || '日期未知') + '</span>' +
-        '<span class="dept">校内</span></div></button>';
+        (it.dept ? '<span class="dept">' + esc(it.dept) + '</span>' : '') + '</div></button>';
     });
     html += '<div class="hint tiny" style="padding:14px 4px 8px">校园通知（公开页面）</div>';
+  } else if (needLogin) {
+    html += '<div class="notice-error" style="color:var(--sub)">' +
+      '综合服务平台需要登录一次才能同步通知。登录后 App 会自动更新，不用再进来点。' +
+      '<div style="margin-top:10px"><button class="btn small" data-action="portal">去登录</button></div></div>';
   }
-  if (NOTICE.error || d.ok === false) {
-    html += '<div class="notice-error">没取到通知：' + esc(NOTICE.error || d.error || '未知错误') +
+  if (NOTICE && (NOTICE.error || d.ok === false)) {
+    html += '<div class="notice-error">没取到校园通知：' + esc(NOTICE.error || d.error || '未知错误') +
       '<div style="margin-top:10px"><button class="btn small" id="noticeRetry">再试一次</button></div></div>';
   }
   if (!items.length) {
@@ -1043,7 +1093,7 @@ function renderNotice() {
     /* 「已隐藏 N 条」写在最上面：不写的话，用户看到最新一条是半个月前的，
        第一反应就是「这软件不更新了」—— 其实是学校那几天只发了招聘。 */
     html += '<div class="hint tiny" style="padding:0 4px 8px">' +
-      '校园通知 · 更新于 ' + fmtAgo(NOTICE.at || 0) +
+      '校园通知 · 更新于 ' + fmtAgo((NOTICE && NOTICE.at) || 0) +
       (d.cached ? ' · 本机缓存' : '') +
       ((d.hidden || 0) > 0 ? ' · 已隐藏 ' + d.hidden + ' 条招聘/招租' : '') + '</div>';
     items.forEach((it) => {
@@ -1065,32 +1115,61 @@ function renderNotice() {
   body.innerHTML = html;
 }
 
-/* 门户那边同步下来的校内通知：{at, items:[{title,url,date}]}。
+/* 门户那边同步下来的校内通知：{at,state,items:[{title,url,date,dept}]}。
    读不到就返回 null —— 网页版没有这个能力，也不能编数据。 */
-function portalNotices() {
-  try {
-    if (!window.Android || typeof window.Android.loadPortalNotices !== 'function') return null;
-    const raw = window.Android.loadPortalNotices();
-    if (!raw) return null;
-    const o = JSON.parse(raw);
-    if (!o || !o.items || !o.items.length) return null;
-    return o;
-  } catch (e) { return null; }
-}
-
 function openPortal(url) {
   const target = url || 'https://one.cau.edu.cn/tp_up/view?m=up';
   if (window.Android && typeof window.Android.openPortal === 'function') {
     const r = window.Android.openPortal(target);
     if (!r) return;                       // "" = 已经在应用内打开了
-    // 后端返回 "fail: xxx"，把前缀去掉再显示（不用正则，免得转义出岔子）
-    toast('打不开综合服务平台：' + String(r).split('fail:').join('').trim(), 4200);
+    // 后端返回 "fail: xxx"：起不来时**有意**退到系统浏览器 —— 至少让用户
+    // 能看到内容（浏览器里要重新登录，但比什么都打不开强）。所以这里不 return。
+    toast('应用内打不开，改用浏览器：' + String(r).split('fail:').join('').trim(), 3600);
   }
-  window.open(target, '_blank', 'noopener'); // 网页版 / 起不来时退到浏览器
+  window.open(target, '_blank', 'noopener'); // 网页版 / 应用内起不来时
 }
 
-/* 从门户窗口回来时，MainActivity 会调一下这个：把刚同步到的通知渲染出来。 */
-window.appPortalSynced = function () {
+/* 只打开「通知公告」列表页，不落到门户首页 —— 用户要的就是这个列表，
+   省掉「进去再点校园信息」那一步。 */
+function openPortalNotices() {
+  const NOTICES = 'https://one.cau.edu.cn/tp_up/view?m=up#act=up/pim/allpim&querycondition=';
+  if (window.Android && typeof window.Android.openPortalNotices === 'function') {
+    const r = window.Android.openPortalNotices(false);
+    if (!r) return;                       // "" = 已经在应用内打开了
+    // 🔴 这里必须 return：原生起不来时不能继续往下走 openPortal，
+    //    否则会再开一次系统浏览器 —— 用户看到两个页面、两条提示。
+    toast('打不开综合服务平台：' + String(r).split('fail:').join('').trim(), 4200);
+    return;
+  }
+  openPortal(NOTICES);                    // 网页版：直接跳浏览器
+}
+
+/* 静默同步一次（不弹窗）。原生那边异步回结果，结果会走 appPortalSynced。
+   🔴 原生可能回 `pending:false`（被节流跳过）—— 那种情况不会有回调，
+      必须立刻把「同步中」标记清掉，否则提示会一直卡在「正在自动同步…」。 */
+function syncPortalNotices() {
+  if (!window.Android || typeof window.Android.syncPortalNotices !== 'function') return;
+  PORTAL_SYNCING = true;
+  try {
+    const r = window.Android.syncPortalNotices();
+    if (r) {
+      const o = JSON.parse(r);
+      // ok:false（起不来）或 pending:false（被跳过）都不会有回调
+      if (!o || o.ok === false || o.pending === false) PORTAL_SYNCING = false;
+    } else {
+      PORTAL_SYNCING = false;
+    }
+  } catch (e) { PORTAL_SYNCING = false; }
+}
+
+/* 原生层同步完（自动或手动）会调这个。参数是可选的同步结果：
+     {"ok":true,"count":12,...}  → 已存好，重画即可
+     {"ok":false,"needLogin":true} → 登录过期，提示用户
+   不传参数也兼容（MainActivity 回到前台时只用来触发重画）。 */
+window.appPortalSynced = function (resultJson) {
+  // 🔴 只有「真的同步过」才清掉同步中标记。不传参数的调用（回前台重画）
+  //    不能把正在跑的同步状态抹掉，否则提示会闪一下「点这里登录」。
+  if (resultJson) PORTAL_SYNCING = false;
   try { renderNotice(); } catch (e) { /* 页面还没准备好就算了，下次切 tab 会重画 */ }
   return true;
 };
@@ -1603,7 +1682,11 @@ function bindEvents() {
   $('btnCalendar').addEventListener('click', () => openSub('calendar'));
   $('btnRefreshSchedule').addEventListener('click', () => doSync());
   $('btnRefreshStudy').addEventListener('click', () => doSync());
-  $('btnRefreshNotice').addEventListener('click', () => loadNotice(true));
+  $('btnRefreshNotice').addEventListener('click', () => {
+    // 刷新按钮同时拉两条线：公开通知 + 门户通知（后者静默，不弹窗）
+    loadNotice(true);
+    syncPortalNotices();
+  });
   $('goBind1').addEventListener('click', () => { BOUND ? doSync() : showLogin(''); });
   $('btnAddCourse').addEventListener('click', () => openCourseEdit(null));
 
@@ -1687,7 +1770,7 @@ function bindEvents() {
     if (a) { loadNotice(true); return; }
     const allBtn = e.target.closest('[data-action="notice-all"]');
     if (allBtn) { NOTICE_ALL = !NOTICE_ALL; loadNotice(true); return; }
-    if (e.target.closest('[data-action="portal"]')) { openPortal(); return; }
+    if (e.target.closest('[data-action="portal"]')) { openPortalNotices(); return; }
     const p = e.target.closest('[data-portal]');
     if (p) { openPortal(p.dataset.portal); return; }
     const b = e.target.closest('.notice-row');
@@ -1856,6 +1939,10 @@ function boot() {
   if (IN_APP && (!CFG.update || (Date.now() / 1000 - CFG.update.checkedAt) > 12 * 3600)) {
     setTimeout(() => checkUpdate(false), 3000);
   }
+
+  // 门户通知：启动就静默同步一次（原生那边 10 分钟节流）。
+  // 用户不用再自己进门户点「校园信息」，公告页打开就是新的。
+  if (IN_APP) setTimeout(() => syncPortalNotices(), 1500);
 }
 
 boot();

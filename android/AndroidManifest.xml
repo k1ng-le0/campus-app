@@ -35,12 +35,15 @@
         </activity>
 
         <!-- 「校内通知」那个窗口：应用内打开综合服务平台（要登录）。
-             不导出：只有 App 自己能拉起它 —— 它带着用户的门户登录态。 -->
+             不导出：只有 App 自己能拉起它 —— 它带着用户的门户登录态。
+             theme 用半透明：静默模式（EXTRA_SILENT）下它完全不显示，
+             不透明的主题会让它闪一层白底。 -->
         <activity
             android:name=".PortalActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:exported="false"
             android:label="@string/app_name"
+            android:theme="@style/TranslucentTheme"
             android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

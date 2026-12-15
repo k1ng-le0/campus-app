@@ -636,6 +636,12 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   box-shadow: var(--shadow);
 }
 .notice-portal:active { filter: brightness(.98); }
+/* 登录过期时换成橙色描边：这不是错误，是「需要你动一下手」，
+   用红色会显得像故障。 */
+.notice-portal.need-login {
+  background: linear-gradient(135deg, rgba(255, 149, 0, .14), rgba(0, 0, 0, 0) 55%), var(--card);
+}
+.notice-portal.need-login .notice-portal-t { color: var(--orange); }
 .notice-portal-t { display: block; font-size: var(--fs-body); font-weight: 600; color: var(--brand); }
 .notice-portal-t::after { content: ' ›'; color: var(--sub-2); font-weight: 400; }
 .notice-portal-s {

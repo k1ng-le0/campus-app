@@ -8,4 +8,15 @@
         <item name="android:navigationBarColor">@color/card</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
+
+    <!-- 门户窗口用：背景透明，静默模式（EXTRA_SILENT）下完全不显示。
+         用 AppTheme 的话会先闪一层不透明的底，用户会看到白屏跳一下。 -->
+    <style name="TranslucentTheme" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>
