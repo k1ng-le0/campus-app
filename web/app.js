@@ -4,7 +4,7 @@
 
 'use strict';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 const KEY = {
   token: 'cau.token',
   data: 'cau.data',
@@ -164,10 +164,10 @@ async function api(path, body) {
 // ------------------------------------------------------------------ 学期 / 周次
 
 /* 农专教务的学期写法：2026-2027学年秋季 / 春季 / 夏季。
-   默认开学日：秋季 9/1、春季 2/20、夏季 7/1 之后最近的周一。
+   未收录校历时估算：秋季 9/1、春季 2/20、夏季 7/1 之后最近的周一。
    这个值只是「没有校历时」的估算，用户可以在「我的 → 学期设置」里改。 */
 function semesterBase(semester) {
-  const s = String(semester || '');
+  const s = String(semester || '').replace(/\s+/g, '').replace(/[—–－]/g, '-');
   const m = /(\d{4})-(\d{4})\s*学年\s*(秋季|春季|夏季)/.exec(s);
   if (m) {
     const y1 = Number(m[1]);
@@ -187,7 +187,24 @@ function semesterBase(semester) {
   return null;
 }
 
+// 中国农业大学 2026–2027 学年校历。键为 semesterBase 返回的学期基准日。
+const CALENDAR = {
+  '2026-09-01': '2026-09-14',
+  '2027-02-20': '2027-03-01',
+};
+
+function calendarStart(semester) {
+  const base = semesterBase(semester);
+  if (base) return CALENDAR[ymd(base)] || '';
+  // 未绑定或学期名称无法识别时，按本机日期匹配教学周。
+  const today = today0();
+  return Object.values(CALENDAR).find(s =>
+    today >= parseYmd(s) && today < addDays(parseYmd(s), 18 * 7)) || '';
+}
+
 function defaultStart(semester) {
+  const date = calendarStart(semester);
+  if (date) return parseYmd(date);
   const base = semesterBase(semester);
   if (!base) return mondayOf(today0());
   return mondayAfter(base);
@@ -196,12 +213,11 @@ function defaultStart(semester) {
 function startDate() {
   const c = parseYmd(CFG.startDate);
   if (c) return c;
-  if (DATA && DATA.semester) return defaultStart(DATA.semester);
-  return mondayOf(today0());
+  return defaultStart(DATA && DATA.semester);
 }
 
 function totalWeeks() {
-  let n = Number(CFG.totalWeeks) || (DATA && Number(DATA.totalWeeks)) || 18;
+  let n = Number(CFG.totalWeeks) || 18;
   if (n < 1) n = 18;
   if (n > 30) n = 30;
   return n;
@@ -1371,7 +1387,7 @@ function renderCalendar() {
   const nowW = currentWeek();
   let html = '<div class="hint" style="padding:0 4px 10px">' +
     esc(DATA.semester || '') + ' · 共 ' + n + ' 周<br>' +
-    '周次按开学日期推算；如果和学校校历差一周，在「我的 → 学期设置」里改开学日期。</div>';
+    '已内置 2026–2027 学年秋、春季校历，默认 18 周。可在「我的 → 学期设置」调整。</div>';
   for (let w = 1; w <= n; w++) {
     const r = weekRange(w);
     html += '<button class="calendar-row' + (w === nowW ? ' now' : '') + '" data-week="' + w + '">' +
@@ -1383,19 +1399,20 @@ function renderCalendar() {
 
 function renderSettings() {
   const d = startDate();
+  const calendar = calendarStart(DATA && DATA.semester);
   $('settingsBody').innerHTML =
     '<div class="setting-group">' +
       '<div class="setting-row"><div class="setting-label">当前学期</div>' +
       '<div class="setting-desc">' + esc((DATA && DATA.semester) || '还没同步') + '</div></div>' +
       '<div class="setting-row"><div class="setting-label">开学第一周的周一</div>' +
-      '<div class="setting-desc">用来算「现在第几周」；不确定就按默认值。</div>' +
+      '<div class="setting-desc">' + (calendar ? '校历默认日期为 ' + calendar : '未匹配校历，请核对开学日期。') + '</div>' +
       '<input class="setting-input" id="setStart" type="date" value="' + ymd(d) + '"></div>' +
       '<div class="setting-row"><div class="setting-label">总周数</div>' +
-      '<div class="setting-desc">默认取课表里最晚出现的周次；学校校历更长就改这里。</div>' +
+      '<div class="setting-desc">默认 18 周。手动调整后，同一学期同步时保留。</div>' +
       '<input class="setting-input" id="setWeeks" type="number" min="1" max="30" value="' + totalWeeks() + '"></div>' +
     '</div>' +
     '<button class="btn primary block" id="saveSettings">保存</button>' +
-    '<button class="btn block" id="resetSettings">按学期名恢复默认</button>' +
+    '<button class="btn block" id="resetSettings">恢复默认日期和 18 周</button>' +
     '<p class="hint tiny" style="padding:12px 4px">只改本机显示，不改教务系统的数据。</p>';
 }
 
@@ -1403,21 +1420,23 @@ function saveSettings() {
   const s = $('setStart') && $('setStart').value;
   const n = Number($('setWeeks') && $('setWeeks').value);
   if (!s) { toast('选一个开学日期'); return; }
-  if (!(n >= 1 && n <= 30)) { toast('总周数填 1–30'); return; }
+  if (!Number.isInteger(n) || !(n >= 1 && n <= 30)) { toast('总周数填 1–30'); return; }
   CFG.startDate = s;
   CFG.totalWeeks = n;
+  CFG.week = currentWeek();
   saveCfg();
   renderSchedule();
   toast('已保存');
 }
 
 function resetSettings() {
-  CFG.startDate = DATA && DATA.semester ? ymd(defaultStart(DATA.semester)) : '';
-  CFG.totalWeeks = (DATA && DATA.totalWeeks) || 18;
+  CFG.startDate = '';
+  CFG.totalWeeks = 0;
+  CFG.week = currentWeek();
   saveCfg();
   renderSettings();
   renderSchedule();
-  toast('已按学期名恢复');
+  toast('已恢复默认设置');
 }
 
 function renderTimes() {
@@ -1530,12 +1549,12 @@ function applyPayload(p) {
   CFG.examSem = p.semesterId || '';
   CFG.gradeTerm = '全部';
   CFG.studyView = CFG.studyView || 'exam';
-  // 新学期/第一次绑定：按学期名推一个开学日；用户手动改过就保留
-  if (!CFG.startDate || CFG.semesterId !== p.semesterId) {
-    CFG.startDate = p.semester ? ymd(defaultStart(p.semester)) : '';
-    CFG.semesterId = p.semesterId || '';
+  const term = p.semesterId || p.semester || '';
+  if (CFG.semesterId !== term) {
+    CFG.startDate = '';
+    CFG.totalWeeks = 0;
+    CFG.semesterId = term;
   }
-  CFG.totalWeeks = p.totalWeeks || CFG.totalWeeks || 18;
   CFG.week = currentWeek();
   BOUND = true;
   CRED = 'ok';
@@ -1926,7 +1945,22 @@ window.appBack = function () {
 
 // ------------------------------------------------------------------ 启动
 
+// 旧版把推算日期和教务返回的周数也写入设置。只清除与旧默认值一致的项。
+function migrateCalendar() {
+  if (CFG.calendarVersion) return;
+  if (DATA) {
+    const base = semesterBase(DATA.semester);
+    if (base && CFG.startDate === ymd(mondayAfter(base))) CFG.startDate = '';
+    if (Number(CFG.totalWeeks) === Number(DATA.totalWeeks)) CFG.totalWeeks = 0;
+    CFG.semesterId = DATA.semesterId || DATA.semester || '';
+  }
+  CFG.calendarVersion = 1;
+  CFG.week = currentWeek();
+  saveCfg();
+}
+
 function boot() {
+  migrateCalendar();
   CUR_DAY = today0();
   if (!TOKEN) {
     toast('没有访问凭证：请用电脑启动窗口里那个带 ?k= 的地址打开', 5000);

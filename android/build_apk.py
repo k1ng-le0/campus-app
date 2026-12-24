@@ -36,8 +36,8 @@ WEB = MOBILE / "web"
 BUILD = HERE / "build"
 DIST = HERE / "dist"
 
-VERSION_NAME = "1.0.1"
-VERSION_CODE = 12
+VERSION_NAME = "1.0.2"
+VERSION_CODE = 13
 PKG = "io.github.k1ngle0.campusapp"
 MIN_SDK = 23
 TARGET_SDK = 33
