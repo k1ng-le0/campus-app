@@ -229,19 +229,13 @@
         <span>课程名称 *</span>
         <input id="ceName" placeholder="例如 网球、发展对象培训班">
       </label>
-      <div class="edit-grid3">
-        <label class="field">
-          <span>星期</span>
-          <select id="ceDay"></select>
-        </label>
-        <label class="field">
-          <span>从大节</span>
-          <select id="ceFrom"></select>
-        </label>
-        <label class="field">
-          <span>到大节</span>
-          <select id="ceTo"></select>
-        </label>
+      <div class="field">
+        <span>上课时间 *（可跨天多选，再点取消）</span>
+        <div id="ceSlots" role="group" aria-label="每周上课时间，按大节选择"></div>
+        <div class="slot-summary">
+          <span class="hint" id="ceSummary" aria-live="polite"></span>
+          <button type="button" class="btn small" id="ceClearSlots">清空时间</button>
+        </div>
       </div>
       <label class="field">
         <span>教师（选填）</span>

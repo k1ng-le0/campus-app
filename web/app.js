@@ -4,7 +4,7 @@
 
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const KEY = {
   token: 'cau.token',
   data: 'cau.data',
@@ -679,33 +679,22 @@ function openCourseEdit(prefill) {
   EDIT_CUST = (prefill && prefill.custom) ? prefill : null;
   $('courseEditTitle').textContent = EDIT_CUST ? '编辑课程' : '添加课程';
 
-  let dayOpts = '';
-  for (let d = 0; d < 7; d++) {
-    dayOpts += '<option value="' + d + '">周' + DAY_CN[d] + '</option>';
+  const selected = (prefill && prefill.slots) || [];
+  let html = '<span>大节</span>' + DAY_CN.map(d => '<span>周' + d + '</span>').join('');
+  for (let period = 0; period < unitCount(); period++) {
+    html += '<span>' + (period + 1) + '</span>';
+    DAY_CN.forEach((label, day) => {
+      const on = selected.some(s => s.day === day && s.period === period);
+      html += `<button type="button" data-day="${day}" data-period="${period}"
+        aria-label="周${label}第${period + 1}大节" aria-pressed="${on}"></button>`;
+    });
   }
-  $('ceDay').innerHTML = dayOpts;
-
-  const n = unitCount();
-  let pOpts = '';
-  for (let p = 0; p < n; p++) {
-    pOpts += '<option value="' + p + '">第' + (p + 1) + '大节</option>';
-  }
-  $('ceFrom').innerHTML = pOpts;
-  $('ceTo').innerHTML = pOpts;
+  $('ceSlots').innerHTML = html;
+  updateSlotSummary();
 
   $('ceName').value = prefill ? String(prefill.name || '') : '';
   $('ceTeacher').value = prefill ? String(prefill.teacher || '') : '';
   $('ceRoom').value = prefill ? String(prefill.room || '') : '';
-  let day = 0, from = 0, to = 0;
-  if (prefill && Array.isArray(prefill.slots) && prefill.slots.length) {
-    day = prefill.slots[0].day;
-    from = prefill.slots[0].period;
-    to = prefill.slots[prefill.slots.length - 1].period;
-    if (to < from) { const t = from; from = to; to = t; }
-  }
-  $('ceDay').value = String(Math.max(0, Math.min(6, day)));
-  $('ceFrom').value = String(Math.max(0, Math.min(n - 1, from)));
-  $('ceTo').value = String(Math.max(0, Math.min(n - 1, to)));
 
   renderCeWeeks(prefill && prefill.weeks ? prefill.weeks : [currentWeek()]);
   $('courseSheet').hidden = true;
@@ -731,17 +720,29 @@ function ceSelectedWeeks() {
     .sort((a, b) => a - b);
 }
 
+function ceSelectedSlots() {
+  return Array.from($('ceSlots').querySelectorAll('button[aria-pressed="true"]'),
+    b => ({ day: Number(b.dataset.day), period: Number(b.dataset.period) }))
+    .sort((a, b) => a.day - b.day || a.period - b.period);
+}
+
+function updateSlotSummary() {
+  const slots = ceSelectedSlots();
+  const days = DAY_CN.map(() => []);
+  slots.forEach(s => days[s.day].push(s.period + 1));
+  $('ceSummary').textContent = days.map((periods, day) =>
+    periods.length ? '周' + DAY_CN[day] + '第' + periods.join('、') + '大节' : ''
+  ).filter(Boolean).join('；') || '点选上课时段';
+  $('ceClearSlots').disabled = !slots.length;
+}
+
 function saveCustomCourse() {
   const name = $('ceName').value.trim();
   if (!name) { toast('课程名称要填一个'); return; }
   const weeks = ceSelectedWeeks();
   if (!weeks.length) { toast('至少选一个周次'); return; }
-  const day = Number($('ceDay').value) || 0;
-  let from = Number($('ceFrom').value) || 0;
-  let to = Number($('ceTo').value) || from;
-  if (to < from) { const t = from; from = to; to = t; }
-  const slots = [];
-  for (let p = from; p <= to; p++) slots.push({ day: day, period: p });
+  const slots = ceSelectedSlots();
+  if (!slots.length) { toast('至少选一个上课时间'); return; }
   const obj = {
     custom: true,
     name: name,
@@ -1856,6 +1857,16 @@ function bindEvents() {
     $('courseEditSheet').hidden = true;
   });
   $('ceSave').addEventListener('click', saveCustomCourse);
+  $('ceSlots').addEventListener('click', (e) => {
+    const button = e.target.closest('button[data-day]');
+    if (!button) return;
+    button.setAttribute('aria-pressed', button.getAttribute('aria-pressed') !== 'true');
+    updateSlotSummary();
+  });
+  $('ceClearSlots').addEventListener('click', () => {
+    $('ceSlots').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', 'false'));
+    updateSlotSummary();
+  });
   $('ceWeeks').addEventListener('click', (e) => {
     const b = e.target.closest('.week-cell');
     if (b) b.classList.toggle('on');
