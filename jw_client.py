@@ -691,14 +691,38 @@ class CauClient:
             self._logged_in = False
             raise CauError("登录态过期了，重新登录一次", "expired")
         out = parse_timetable(html)
-        if semester_id and semester_name:
-            out["semester"] = semester_name
+        if semester_id:
+            # 指定学期时，页面里的 selected 可能是查询项，不一定是教务当前学期
+            label = semester_name
+            if not label:
+                for s in out.get("semesters") or []:
+                    if s.get("value") == semester_id:
+                        label = s.get("label", "")
+                        break
+            if label:
+                out["semester"] = label
             out["semesterId"] = semester_id
-        # 学期列表顺手更新
+        # 学期列表顺手更新；已有「当前学期」时别被查询页面的选中项带偏
         if out.get("semesters"):
-            self._semesters = out["semesters"]
-            self._current = next(
-                (x for x in out["semesters"] if x.get("current")), None) or self._current
+            prev = self._current
+            sems = out["semesters"]
+            if semester_id:
+                keep = prev.get("value") if prev else ""
+                if keep:
+                    for s in sems:
+                        s["current"] = (s.get("value") == keep)
+                    cur = next((x for x in sems if x.get("current")), None)
+                    self._semesters = sems
+                    if cur:
+                        self._current = cur
+                else:
+                    # 不知道真正的当前学期：不缓存，下次重新取默认课表页
+                    self._semesters = None
+                    self._current = None
+            else:
+                self._semesters = sems
+                self._current = next(
+                    (x for x in sems if x.get("current")), None) or self._current
         return out
 
     # -- 成绩

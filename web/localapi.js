@@ -781,17 +781,45 @@
       throw new CauError('登录态过期了，重新登录一次', 'expired');
     }
     var out = parseTimetable(html);
-    if (semesterId && semesterName) {
-      out.semester = semesterName;
+    if (semesterId) {
+      // 指定学期时，页面里的 selected 可能是查询项，不一定是教务当前学期
+      var label = semesterName || '';
+      if (!label && out.semesters && out.semesters.length) {
+        for (var li = 0; li < out.semesters.length; li++) {
+          if (out.semesters[li].value === semesterId) {
+            label = out.semesters[li].label || '';
+            break;
+          }
+        }
+      }
+      if (label) out.semester = label;
       out.semesterId = semesterId;
     }
     if (out.semesters && out.semesters.length) {
-      client.semesters = out.semesters;
-      var cur = null;
-      for (var i = 0; i < out.semesters.length; i++) {
-        if (out.semesters[i].current) { cur = out.semesters[i]; break; }
+      var sems = out.semesters;
+      if (semesterId) {
+        var keep = client.current && client.current.value;
+        if (keep) {
+          for (var j = 0; j < sems.length; j++) sems[j].current = (sems[j].value === keep);
+          var cur = null;
+          for (var k = 0; k < sems.length; k++) {
+            if (sems[k].current) { cur = sems[k]; break; }
+          }
+          client.semesters = sems;
+          if (cur) client.current = cur;
+        } else {
+          // 不知道真正的当前学期：不缓存，下次重新取默认课表页
+          client.semesters = null;
+          client.current = null;
+        }
+      } else {
+        client.semesters = sems;
+        var cur2 = null;
+        for (var i = 0; i < sems.length; i++) {
+          if (sems[i].current) { cur2 = sems[i]; break; }
+        }
+        if (cur2) client.current = cur2;
       }
-      if (cur) client.current = cur;
     }
     return out;
   }

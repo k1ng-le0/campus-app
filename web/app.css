@@ -121,6 +121,79 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ------------------------------ 学期切换（课表页顶部） */
+.semester-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 6px 8px 6px 12px;
+  background: var(--card);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+}
+.sem-pick {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sem-cap {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: var(--fs-mini);
+  font-weight: 600;
+  line-height: 1.2;
+}
+.sem-pick select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 36px;
+  padding: 0 24px 0 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-head);
+  font-weight: 600;
+  appearance: none;
+  -webkit-appearance: none;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.sem-pick select option { color: var(--text); background: var(--card); }
+.sem-caret {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin-top: -9px;
+  color: var(--brand);
+  pointer-events: none;
+}
+.semester-bar .btn.sem-back {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 10px;
+  color: var(--brand);
+  background: var(--brand-soft);
+  font-weight: 600;
+  font-size: var(--fs-mini);
+}
+.semester-note {
+  margin: -4px 4px 8px;
+  color: var(--sub);
+  font-size: var(--fs-mini);
+  line-height: 1.4;
+}
 .head-actions { display: flex; align-items: center; gap: 8px; padding-bottom: 3px; }
 .ghost-btn, .back-btn {
   width: 34px; height: 34px;

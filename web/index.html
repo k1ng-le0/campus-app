@@ -32,6 +32,16 @@
       </div>
     </header>
 
+    <div class="semester-bar" id="semesterBar" hidden>
+      <div class="sem-pick">
+        <span class="sem-cap">学期</span>
+        <select id="semesterSelect" aria-label="切换查看的学期"></select>
+        <svg class="sem-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      </div>
+      <button class="btn small sem-back" id="backCurrentSem" type="button" hidden>回到当前</button>
+    </div>
+    <div class="semester-note" id="semesterNote" hidden></div>
+
     <div class="today-bar" id="todayBar" hidden></div>
 
     <div class="weekbar" id="weekbar" hidden>

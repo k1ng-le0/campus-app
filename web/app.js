@@ -4,13 +4,14 @@
 
 'use strict';
 
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 const KEY = {
   token: 'cau.token',
   data: 'cau.data',
   settings: 'cau.settings',
   notice: 'cau.notice',
   user: 'cau.lastUser',
+  timetables: 'cau.timetables',
 };
 
 const DAY_CN = ['一', '二', '三', '四', '五', '六', '日'];
@@ -81,12 +82,19 @@ let CFG = Object.assign({
   studyView: 'exam',
   examSem: '',
   gradeTerm: '全部',
+  viewSem: '',      // 课表页正在查看的学期；空/当前学期 id = 跟随教务当前学期
+  semCal: {},       // 非当前学期手动校正的开学日期与总周数 { [学期id]: { startDate, totalWeeks } }
 }, store.get(KEY.settings, {}));
+if (!CFG.semCal || typeof CFG.semCal !== 'object' || Array.isArray(CFG.semCal)) CFG.semCal = {};
 
 let BOUND = null;      // null=还没问过 / true / false
 let CRED = null;       // none / ok / broken
 let SEMS = (DATA && DATA.semesters) ? DATA.semesters : [];
 let EXAM_CACHE = {};
+let TT_CACHE = store.get(KEY.timetables, {}) || {};   // 查看过的其它学期课表，离线也能再看
+if (!TT_CACHE || typeof TT_CACHE !== 'object' || Array.isArray(TT_CACHE)) TT_CACHE = {};
+let TT_LOADING = {};   // 正在从教务读取的学期 id
+let TT_ERROR = {};     // 读取失败的原因 { 学期id: 文案 }
 let NOTICE = store.get(KEY.notice, null);
 let NOTICE_ALL = false;   // false = 隐藏招聘/招租/招标（默认）；true = 显示全部
 let noticeLoading = false;
@@ -95,6 +103,7 @@ let CUR_DAY = null;
 let COURSE_INDEX = [];
 let COURSE_SEL = null;
 let syncing = false;
+let SETTINGS_BACK = 'me';   // 从「我的」进学期设置回「我的」；从周次面板进回「课表」
 
 // ------------------------------------------------------------------ 时间
 
@@ -241,20 +250,138 @@ function weekRange(w) {
   return { mon, sun: addDays(mon, 6) };
 }
 
+function currentSemId() {
+  return (DATA && (DATA.semesterId || DATA.semester)) || '';
+}
+
+function semByValue(sid) {
+  return (Array.isArray(SEMS) ? SEMS : []).find((s) => s && s.value === sid) || null;
+}
+
+// 课表页正在查看的学期：默认跟随教务当前学期；手动选过其它学期且仍可用时才用它。
+function viewedSemId() {
+  if (!DATA) return '';
+  const cur = currentSemId();
+  const v = String(CFG.viewSem || '');
+  if (!v || v === cur) return cur || v;
+  if (semByValue(v) || TT_CACHE[v]) return v;
+  return cur;
+}
+
+function viewingCurrent() {
+  return viewedSemId() === currentSemId();
+}
+
+function viewSemester() {
+  const sid = viewedSemId();
+  if (DATA && sid === currentSemId()) {
+    return { value: sid, label: DATA.semester || sid, current: true };
+  }
+  const hit = semByValue(sid);
+  if (hit) return { value: hit.value, label: hit.label || hit.value, current: false };
+  const c = TT_CACHE[sid];
+  return {
+    value: sid,
+    label: (c && c.semester) || sid,
+    current: sid === currentSemId(),
+  };
+}
+
+// 课表页当前要画的课表：当前学期直接用同步下来的 DATA，其它学期用本机缓存。
+function scheduleData() {
+  if (!DATA) return null;
+  if (viewingCurrent()) return DATA;
+  return TT_CACHE[viewedSemId()] || null;
+}
+
+function semOverride(sid) {
+  const o = CFG.semCal && CFG.semCal[sid];
+  return (o && typeof o === 'object') ? o : null;
+}
+
+/* 课表页视图相关的日期/周数：当前学期沿用 CFG 里的手动设置；
+   其它学期用各自校历的默认值，必要时在「学期设置」里单独校正。 */
+function viewStartDate() {
+  if (viewingCurrent()) return startDate();
+  const o = semOverride(viewedSemId());
+  const c = o && parseYmd(o.startDate);
+  if (c) return c;
+  return defaultStart(viewSemester().label);
+}
+
+function viewTotalWeeks() {
+  let n;
+  if (viewingCurrent()) {
+    n = totalWeeks();
+  } else {
+    const o = semOverride(viewedSemId());
+    const d = scheduleData();
+    n = Number(o && o.totalWeeks) || Math.max(18, Number(d && d.totalWeeks) || 0);
+  }
+  if (n < 1) n = 18;
+  if (n > 30) n = 30;
+  return n;
+}
+
+function viewWeekOf(date) {
+  const start = mondayOf(viewStartDate());
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const n = Math.floor((d - start) / (7 * 86400000)) + 1;
+  if (n < 1) return 1;
+  if (n > viewTotalWeeks()) return viewTotalWeeks();
+  return n;
+}
+
+function viewCurrentWeek() {
+  return viewWeekOf(today0());
+}
+
+function viewWeekRange(w) {
+  const mon = addDays(mondayOf(viewStartDate()), (w - 1) * 7);
+  return { mon, sun: addDays(mon, 6) };
+}
+
 function semesterLabel() {
   if (!DATA || !DATA.semester) return '未绑定';
-  return DATA.semester + (DATA.semesterId ? ' · ' + totalWeeks() + ' 周' : '');
+  const s = viewSemester();
+  return (s.label || DATA.semester) + (s.value ? ' · ' + viewTotalWeeks() + ' 周' : '');
+}
+
+// 把某学期的课表存一份到本机，切换学期和离线查看都用得上。
+function cacheTimetable(sid, src) {
+  if (!sid || !src || !Array.isArray(src.courses)) return;
+  TT_CACHE[sid] = {
+    semester: src.semester || sid,
+    semesterId: src.semesterId || sid,
+    unitCount: src.unitCount,
+    times: src.times,
+    totalWeeks: src.totalWeeks,
+    courses: src.courses,
+    fetchedAt: Number(src.fetchedAt || src.syncedAt) || Math.floor(Date.now() / 1000),
+  };
+  store.set(KEY.timetables, TT_CACHE);
 }
 
 // ------------------------------------------------------------------ 课程工具
 
-function times() {
-  const t = CFG.times || (DATA && DATA.times) || DEFAULT_TIMES;
+function normTimes(t) {
   if (!Array.isArray(t) || t.length < 1) return DEFAULT_TIMES;
   return t.map((x) => (Array.isArray(x) && x.length >= 2) ? [x[0], x[1]] : ['', '']);
 }
+function times() {
+  return normTimes(CFG.times || (DATA && DATA.times) || DEFAULT_TIMES);
+}
 function unitCount() {
   const n = (DATA && Number(DATA.unitCount)) || times().length || 6;
+  return Math.max(1, Math.min(10, n));
+}
+function viewTimes() {
+  const d = scheduleData();
+  return normTimes(CFG.times || (d && d.times) || (DATA && DATA.times) || DEFAULT_TIMES);
+}
+function viewUnitCount() {
+  const d = scheduleData();
+  const n = (d && Number(d.unitCount)) || (DATA && Number(DATA.unitCount)) || viewTimes().length || 6;
   return Math.max(1, Math.min(10, n));
 }
 function courseKey(c) {
@@ -273,8 +400,14 @@ function visibleCourses() {
     .filter((c) => !isHidden(c))
     .concat(customCourses());
 }
+// 课表页展示用：非当前学期只读展示教务课表，隐藏/自定义课程只属于当前学期。
+function viewCourses() {
+  if (viewingCurrent()) return visibleCourses();
+  const d = scheduleData();
+  return (d && Array.isArray(d.courses)) ? d.courses.slice() : [];
+}
 function coursesAt(day, period, week) {
-  return visibleCourses().filter((c) =>
+  return viewCourses().filter((c) =>
     (c.weeks || []).includes(week) &&
     (c.slots || []).some((s) => s.day === day && s.period === period));
 }
@@ -394,6 +527,8 @@ function todayState(now) {
 function renderTodayBar() {
   const bar = $('todayBar');
   if (!bar) return;
+  // 今日概览只对「当前学期」有意义；翻看往期/未来学期时先收起来。
+  if (!viewingCurrent()) { bar.hidden = true; return; }
   const st = todayState(new Date());
   if (!st) { bar.hidden = true; return; }
   bar.hidden = false;
@@ -481,21 +616,174 @@ function openSub(name) {
 
 // ------------------------------------------------------------------ 课表
 
+function semLabelOf(sid) {
+  const hit = semByValue(sid);
+  if (hit) return hit.label || hit.value;
+  if (DATA && sid === currentSemId()) return DATA.semester || sid;
+  const c = TT_CACHE[sid];
+  return (c && c.semester) || sid;
+}
+
+function semOptions() {
+  const cur = currentSemId();
+  const seen = {};
+  const list = [];
+  (Array.isArray(SEMS) ? SEMS : []).forEach((s) => {
+    if (!s || !s.value || seen[s.value]) return;
+    seen[s.value] = true;
+    list.push({ value: s.value, label: s.label || s.value });
+  });
+  if (DATA && cur && !seen[cur]) {
+    seen[cur] = true;
+    list.unshift({ value: cur, label: DATA.semester || cur });
+  }
+  const v = viewedSemId();
+  if (v && !seen[v]) {
+    seen[v] = true;
+    list.push({ value: v, label: semLabelOf(v) });
+  }
+  return list;
+}
+
+function renderSemesterPicker() {
+  const bar = $('semesterBar');
+  if (!bar) return;
+  const list = semOptions();
+  if (!list.length) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const cur = currentSemId();
+  const v = viewedSemId();
+  const sel = $('semesterSelect');
+  if (!sel) return;
+  const sig = list.map((s) => s.value + '\u0001' + s.label).join('\u0002') + '\u0003' + cur;
+  if (sel.dataset.sig !== sig) {
+    sel.innerHTML = list.map((s) =>
+      '<option value="' + escAttr(s.value) + '">' +
+      esc(s.label + (s.value === cur ? '（当前学期）' : '')) + '</option>').join('');
+    sel.dataset.sig = sig;
+  }
+  if (sel.value !== v) sel.value = v;
+  const back = $('backCurrentSem');
+  if (back) back.hidden = viewingCurrent();
+  const note = $('semesterNote');
+  if (note) {
+    if (viewingCurrent()) {
+      note.hidden = true;
+    } else if (TT_LOADING[v]) {
+      note.hidden = false;
+      note.textContent = '正在读取「' + viewSemester().label + '」的课表…';
+    } else {
+      note.hidden = false;
+      note.textContent = '正在查看 ' + (viewSemester().label || '非当前学期') +
+        ' · ' + viewTotalWeeks() + ' 周 · 仅查看教务课表';
+    }
+  }
+}
+
+async function loadTimetable(sid, opts) {
+  opts = opts || {};
+  if (!sid || TT_LOADING[sid]) return;
+  TT_LOADING[sid] = true;
+  delete TT_ERROR[sid];
+  if (opts.manual) $('btnRefreshSchedule').classList.add('busy');
+  if (viewedSemId() === sid) renderSchedule();
+  let failed = '';
+  try {
+    let url = '/api/timetable?semester=' + encodeURIComponent(sid);
+    const label = semLabelOf(sid);
+    if (label) url += '&name=' + encodeURIComponent(label);
+    const r = await api(url);
+    if (r && r.ok && Array.isArray(r.courses)) {
+      cacheTimetable(sid, {
+        semester: r.semester || label,
+        semesterId: r.semesterId || sid,
+        unitCount: r.unitCount,
+        times: r.times,
+        totalWeeks: r.totalWeeks,
+        courses: r.courses,
+      });
+      if (Array.isArray(r.semesters) && r.semesters.length) {
+        const cur = currentSemId();
+        SEMS = r.semesters.map((s) => ({
+          value: s.value, label: s.label, current: s.value === cur,
+        }));
+        if (cur && !SEMS.some((s) => s.value === cur)) {
+          SEMS.unshift({ value: cur, label: (DATA && DATA.semester) || cur, current: true });
+        }
+      }
+    } else {
+      failed = (r && r.error) || '取课表失败';
+      if (r && r.needBind) BOUND = false;
+    }
+  } catch (e) {
+    failed = (e && e.message) || String(e);
+  }
+  delete TT_LOADING[sid];
+  if (failed) TT_ERROR[sid] = failed;
+  if (opts.manual) $('btnRefreshSchedule').classList.remove('busy');
+  if (viewedSemId() === sid) renderSchedule();
+  if (opts.manual) {
+    if (failed) toast('刷新失败：' + failed, 3600);
+    else toast('已更新这个学期的课表');
+  }
+}
+
+function selectSemester(sid) {
+  if (!sid || sid === viewedSemId()) return;
+  CFG.viewSem = sid;
+  if (sid === currentSemId()) {
+    CFG.week = currentWeek();
+    CUR_DAY = today0();
+  } else {
+    CFG.week = 1;
+    CUR_DAY = viewWeekRange(1).mon;
+  }
+  saveCfg();
+  renderSchedule();
+  try { window.scrollTo(0, 0); } catch (e) {}
+  if (sid !== currentSemId() && !TT_CACHE[sid] && !TT_LOADING[sid] && BOUND !== false) {
+    loadTimetable(sid);
+  }
+}
+
+// 正在看其它学期、但本机还没有它的课表时，补读一次（启动/同步后用）。
+function ensureViewLoaded() {
+  if (!DATA || viewingCurrent()) return;
+  const sid = viewedSemId();
+  if (sid && !TT_CACHE[sid] && !TT_LOADING[sid] && !TT_ERROR[sid]) loadTimetable(sid);
+}
+
 function renderSchedule() {
+  renderSemesterPicker();
   $('semesterLabel').textContent = semesterLabel();
   renderTodayBar();
-  // 有教务数据、或者有自定义课程，都算「有课表」
-  const hasData = !!(DATA && Array.isArray(DATA.courses)) || customCourses().length > 0;
-  const hasCourses = hasData && visibleCourses().length > 0;
+  const curView = viewingCurrent();
+  const sdata = scheduleData();
+  const sid = viewedSemId();
+  const loading = !!TT_LOADING[sid];
+  const loadErr = TT_ERROR[sid] || '';
+  // 当前学期：有教务数据、或者有自定义课程，都算「有课表」
+  const hasData = curView
+    ? (!!(DATA && Array.isArray(DATA.courses)) || customCourses().length > 0)
+    : !!sdata;
+  const hasCourses = hasData && viewCourses().length > 0;
   $('weekbar').hidden = !hasData;
   $('scheduleWrap').hidden = !hasCourses;
   $('scheduleEmpty').hidden = hasCourses;
 
   const stale = $('staleBar');
-  // 🔴 DATA 可能为 null（只加了自定义课、还没绑教务），要先判空
-  if (hasData && DATA && DATA.syncedAt && (Date.now() / 1000 - DATA.syncedAt) > 12 * 3600) {
+  const nowSec = Date.now() / 1000;
+  if (curView) {
+    // 🔴 DATA 可能为 null（只加了自定义课、还没绑教务），要先判空
+    if (hasData && DATA && DATA.syncedAt && (nowSec - DATA.syncedAt) > 12 * 3600) {
+      stale.hidden = false;
+      stale.textContent = '显示的是 ' + fmtAgo(DATA.syncedAt) + '同步的数据，连上教务系统后点刷新';
+    } else {
+      stale.hidden = true;
+    }
+  } else if (sdata && sdata.fetchedAt && (nowSec - sdata.fetchedAt) > 12 * 3600) {
     stale.hidden = false;
-    stale.textContent = '显示的是 ' + fmtAgo(DATA.syncedAt) + '同步的数据，连上教务系统后点刷新';
+    stale.textContent = '显示的是 ' + fmtAgo(sdata.fetchedAt) + '缓存的课表，点右上角刷新可更新';
   } else {
     stale.hidden = true;
   }
@@ -503,33 +791,69 @@ function renderSchedule() {
   if (!hasCourses) {
     const title = $('scheduleEmptyTitle');
     const text = $('scheduleEmptyText');
-    if (BOUND === null) {
+    const btn = $('goBind1');
+    let btnText = '', act = '', showBtn = true;
+    if (!curView && !sdata && BOUND === false) {
+      title.textContent = '还没有绑定教务账号';
+      text.textContent = '绑定后会自动同步课表、考试和成绩。';
+      btnText = '去绑定'; act = 'bind';
+    } else if (!curView && !sdata && loading) {
+      title.textContent = '正在读取课表…';
+      text.textContent = '正在从教务系统获取「' + (viewSemester().label || '这个学期') + '」的课表。';
+      showBtn = false;
+    } else if (!curView && !sdata && loadErr) {
+      title.textContent = '这个学期的课表没取到';
+      text.textContent = loadErr;
+      btnText = '重试'; act = 'retrySem';
+    } else if (!curView && !sdata && BOUND === null) {
       title.textContent = '正在检查账号…';
       text.textContent = '马上就好。';
+      showBtn = false;
+    } else if (!curView && !sdata) {
+      title.textContent = '正在读取课表…';
+      text.textContent = '正在准备获取「' + (viewSemester().label || '这个学期') + '」的课表。';
+      showBtn = false;
+    } else if (BOUND === null) {
+      title.textContent = '正在检查账号…';
+      text.textContent = '马上就好。';
+      showBtn = false;
     } else if (!BOUND) {
       title.textContent = '还没有绑定教务账号';
       text.textContent = '绑定后会自动同步课表、考试和成绩。';
+      btnText = '去绑定'; act = 'bind';
     } else if (hasData) {
-      title.textContent = '这学期没有课表';
-      text.textContent = '教务系统里这个学期没有排课，或者你切到了未来学期。';
+      title.textContent = curView ? '这学期没有课表' : '这个学期没有课表';
+      text.textContent = curView
+        ? '教务系统里这个学期没有排课。'
+        : '教务系统里这个学期没有排课，或者课表还没发布。';
+      btnText = curView ? '刷新数据' : '重新加载';
+      act = curView ? 'sync' : 'reloadSem';
     } else {
       title.textContent = '还没有课表数据';
       text.textContent = '账号已绑定，点下面的按钮取一次课表。';
+      btnText = '去同步'; act = 'sync';
     }
-    $('goBind1').textContent = BOUND ? (hasData ? '刷新数据' : '去同步') : '去绑定';
+    btn.hidden = !showBtn;
+    if (showBtn) {
+      btn.textContent = btnText;
+      btn.dataset.act = act;
+    }
     return;
   }
 
-  if (!CFG.week || CFG.week < 1 || CFG.week > totalWeeks()) {
-    CFG.week = currentWeek();
+  if (!CFG.week || CFG.week < 1 || CFG.week > viewTotalWeeks()) {
+    CFG.week = curView ? currentWeek() : 1;
     saveCfg();
   }
   const w = CFG.week;
-  const r = weekRange(w);
+  const r = viewWeekRange(w);
   $('weekNum').textContent = '第 ' + w + ' 周';
   $('weekRange').textContent = mdDot(r.mon) + ' – ' + mdDot(r.sun);
-  const todayW = currentWeek();
-  $('todayBtn').textContent = (w === todayW) ? '本周' : '今天';
+  $('todayBtn').hidden = !curView;
+  if (curView) {
+    const todayW = currentWeek();
+    $('todayBtn').textContent = (w === todayW) ? '本周' : '今天';
+  }
 
   if (CFG.view === 'day') {
     $('weekView').hidden = true;
@@ -557,15 +881,15 @@ function renderWeekHead(mon) {
 }
 
 function sameCourseAt(c, day, period, week) {
-  if (period < 0 || period >= unitCount()) return false;
+  if (period < 0 || period >= viewUnitCount()) return false;
   return coursesAt(day, period, week).some((x) => courseKey(x) === courseKey(c));
 }
 
 function renderWeekGrid(mon) {
   const w = CFG.week;
-  const n = unitCount();
-  const ts = times();
-  const todayStr = ymd(today0());
+  const n = viewUnitCount();
+  const ts = viewTimes();
+  const todayStr = viewingCurrent() ? ymd(today0()) : '';
   COURSE_INDEX = [];
   let html = '';
   for (let p = 0; p < n; p++) {
@@ -599,15 +923,15 @@ function renderWeekGrid(mon) {
 }
 
 function renderDayView() {
-  const mon = mondayOf(addDays(mondayOf(startDate()), (CFG.week - 1) * 7));
-  let d = mondayOf(CUR_DAY);
-  if (ymd(d) !== ymd(mon)) d = mon;
-  const day = Math.round((new Date(CUR_DAY.getFullYear(), CUR_DAY.getMonth(), CUR_DAY.getDate()) - mon) / 86400000);
-  const dayIdx = Math.max(0, Math.min(6, day));
+  const mon = mondayOf(addDays(mondayOf(viewStartDate()), (CFG.week - 1) * 7));
+  let cur = CUR_DAY || today0();
+  if (ymd(cur) < ymd(mon) || ymd(cur) > ymd(addDays(mon, 6))) cur = mon;
+  const dayIdx = Math.max(0, Math.min(6,
+    Math.round((new Date(cur.getFullYear(), cur.getMonth(), cur.getDate()) - mon) / 86400000)));
   const date = addDays(mon, dayIdx);
   const w = CFG.week;
-  const ts = times();
-  const n = unitCount();
+  const ts = viewTimes();
+  const n = viewUnitCount();
 
   let html = '<div class="day-hero"><b>' + (date.getMonth() + 1) + '月' + date.getDate() + '日</b>' +
     '<span>周' + DAY_CN[dayIdx] + ' · 第 ' + w + ' 周</span></div>' +
@@ -644,6 +968,10 @@ function openCourse(c) {
       '<button class="btn block" id="btnEditCustom" style="margin-top:14px">编辑这门课</button>' +
       '<button class="btn danger block" id="btnDelCustom" style="margin-top:8px">删除这门课</button>' +
       '<p class="hint tiny">自定义课程只保存在本机，和教务同步无关；改完点保存立刻生效。</p>';
+  } else if (!viewingCurrent()) {
+    btns =
+      '<p class="hint tiny" style="margin-top:12px">正在查看非当前学期的课表，仅供查看。' +
+      '隐藏课程请切回当前学期。</p>';
   } else {
     const hidden = isHidden(c);
     btns =
@@ -673,6 +1001,7 @@ function openCourse(c) {
 function toggleHideCourse() {
   const c = COURSE_SEL;
   if (!c) return;
+  if (!viewingCurrent()) { toast('请先切回当前学期再隐藏课程'); return; }
   const key = c.code || c.name;
   const arr = Array.isArray(CFG.hidden) ? CFG.hidden.slice() : [];
   const i = arr.indexOf(key);
@@ -692,12 +1021,21 @@ let EDIT_CUST = null;   // 正在编辑的自定义课对象（数组里的引�
 
 // 打开添加/编辑浮层。prefill 为自定义课对象时是编辑，null 时是新增。
 function openCourseEdit(prefill) {
+  // 自定义课程只属于当前学期；如果正在看往期/未来学期，先切回当前学期再编辑。
+  if (!viewingCurrent() && currentSemId()) {
+    CFG.viewSem = currentSemId();
+    CFG.week = currentWeek();
+    CUR_DAY = today0();
+    saveCfg();
+    renderSchedule();
+    toast('自定义课程属于当前学期，已切回当前学期');
+  }
   EDIT_CUST = (prefill && prefill.custom) ? prefill : null;
   $('courseEditTitle').textContent = EDIT_CUST ? '编辑课程' : '添加课程';
 
   const selected = (prefill && prefill.slots) || [];
   let html = '<span>大节</span>' + DAY_CN.map(d => '<span>周' + d + '</span>').join('');
-  for (let period = 0; period < unitCount(); period++) {
+  for (let period = 0; period < viewUnitCount(); period++) {
     html += '<span>' + (period + 1) + '</span>';
     DAY_CN.forEach((label, day) => {
       const on = selected.some(s => s.day === day && s.period === period);
@@ -712,16 +1050,16 @@ function openCourseEdit(prefill) {
   $('ceTeacher').value = prefill ? String(prefill.teacher || '') : '';
   $('ceRoom').value = prefill ? String(prefill.room || '') : '';
 
-  renderCeWeeks(prefill && prefill.weeks ? prefill.weeks : [currentWeek()]);
+  renderCeWeeks(prefill && prefill.weeks ? prefill.weeks : [viewingCurrent() ? currentWeek() : 1]);
   $('courseSheet').hidden = true;
   $('courseEditSheet').hidden = false;
 }
 
 // 周次点选网格。sel 是初始选中的周次数组；「本周」那格加 outline。
 function renderCeWeeks(sel) {
-  const n = totalWeeks();
+  const n = viewTotalWeeks();
   const on = new Set(sel || []);
-  const now = currentWeek();
+  const now = viewingCurrent() ? currentWeek() : 0;
   let html = '';
   for (let w = 1; w <= n; w++) {
     html += '<button type="button" class="week-cell' + (on.has(w) ? ' on' : '') +
@@ -1383,37 +1721,46 @@ function renderCalendar() {
     $('calendarBody').innerHTML = emptyHTML('还没有校历', '绑定教务账号后按学期推算周次。', '去绑定', 'bind');
     return;
   }
-  const n = totalWeeks();
-  const nowW = currentWeek();
+  const s = viewSemester();
+  const curView = viewingCurrent();
+  const n = viewTotalWeeks();
+  const nowW = curView ? currentWeek() : 0;
   let html = '<div class="hint" style="padding:0 4px 10px">' +
-    esc(DATA.semester || '') + ' · 共 ' + n + ' 周<br>' +
-    '已内置 2026–2027 学年秋、春季校历，默认 18 周。可在「我的 → 学期设置」调整。</div>';
+    esc(s.label || DATA.semester || '') + ' · 共 ' + n + ' 周<br>' +
+    (curView
+      ? '已内置 2026–2027 学年秋、春季校历，默认 18 周。可在「我的 → 学期设置」调整。'
+      : '未收录校历的学期按学期名估算开学日期，可在周次面板的「学期设置」里校正。') + '</div>';
   for (let w = 1; w <= n; w++) {
-    const r = weekRange(w);
-    html += '<button class="calendar-row' + (w === nowW ? ' now' : '') + '" data-week="' + w + '">' +
-      '<b>第 ' + w + ' 周' + (w === nowW ? ' <span class="now-tag">本周</span>' : '') + '</b>' +
+    const r = viewWeekRange(w);
+    const isNow = curView && w === nowW;
+    html += '<button class="calendar-row' + (isNow ? ' now' : '') + '" data-week="' + w + '">' +
+      '<b>第 ' + w + ' 周' + (isNow ? ' <span class="now-tag">本周</span>' : '') + '</b>' +
       '<span>' + mdDot(r.mon) + ' – ' + mdDot(r.sun) + '</span></button>';
   }
   $('calendarBody').innerHTML = html;
 }
 
 function renderSettings() {
-  const d = startDate();
-  const calendar = calendarStart(DATA && DATA.semester);
+  const s = viewSemester();
+  const curView = viewingCurrent();
+  const d = viewStartDate();
+  const calendar = calendarStart(s.label || (DATA && DATA.semester));
   $('settingsBody').innerHTML =
     '<div class="setting-group">' +
-      '<div class="setting-row"><div class="setting-label">当前学期</div>' +
-      '<div class="setting-desc">' + esc((DATA && DATA.semester) || '还没同步') + '</div></div>' +
+      '<div class="setting-row"><div class="setting-label">' + (curView ? '当前学期' : '正在查看的学期') + '</div>' +
+      '<div class="setting-desc">' + esc(s.label || (DATA && DATA.semester) || '还没同步') + '</div></div>' +
       '<div class="setting-row"><div class="setting-label">开学第一周的周一</div>' +
       '<div class="setting-desc">' + (calendar ? '校历默认日期为 ' + calendar : '未匹配校历，请核对开学日期。') + '</div>' +
       '<input class="setting-input" id="setStart" type="date" value="' + ymd(d) + '"></div>' +
       '<div class="setting-row"><div class="setting-label">总周数</div>' +
-      '<div class="setting-desc">默认 18 周。手动调整后，同一学期同步时保留。</div>' +
-      '<input class="setting-input" id="setWeeks" type="number" min="1" max="30" value="' + totalWeeks() + '"></div>' +
+      '<div class="setting-desc">' + (curView
+        ? '默认 18 周。手动调整后，同一学期同步时保留。'
+        : '默认 18 周。只影响这个学期的课表显示，可单独校正。') + '</div>' +
+      '<input class="setting-input" id="setWeeks" type="number" min="1" max="30" value="' + viewTotalWeeks() + '"></div>' +
     '</div>' +
     '<button class="btn primary block" id="saveSettings">保存</button>' +
     '<button class="btn block" id="resetSettings">恢复默认日期和 18 周</button>' +
-    '<p class="hint tiny" style="padding:12px 4px">只改本机显示，不改教务系统的数据。</p>';
+    '<p class="hint tiny" style="padding:12px 4px">只改本机显示，不改教务系统的数据。每个学期的调整分开保存。</p>';
 }
 
 function saveSettings() {
@@ -1421,18 +1768,32 @@ function saveSettings() {
   const n = Number($('setWeeks') && $('setWeeks').value);
   if (!s) { toast('选一个开学日期'); return; }
   if (!Number.isInteger(n) || !(n >= 1 && n <= 30)) { toast('总周数填 1–30'); return; }
-  CFG.startDate = s;
-  CFG.totalWeeks = n;
-  CFG.week = currentWeek();
+  if (viewingCurrent()) {
+    CFG.startDate = s;
+    CFG.totalWeeks = n;
+    CFG.week = currentWeek();
+  } else {
+    const sid = viewedSemId();
+    if (!CFG.semCal || typeof CFG.semCal !== 'object') CFG.semCal = {};
+    CFG.semCal[sid] = { startDate: s, totalWeeks: n };
+    CFG.week = Math.max(1, Math.min(n, CFG.week || 1));
+  }
   saveCfg();
   renderSchedule();
+  if (CUR_PAGE === 'settings') renderSettings();
   toast('已保存');
 }
 
 function resetSettings() {
-  CFG.startDate = '';
-  CFG.totalWeeks = 0;
-  CFG.week = currentWeek();
+  if (viewingCurrent()) {
+    CFG.startDate = '';
+    CFG.totalWeeks = 0;
+    CFG.week = currentWeek();
+  } else {
+    const sid = viewedSemId();
+    if (CFG.semCal && CFG.semCal[sid]) delete CFG.semCal[sid];
+    CFG.week = 1;
+  }
   saveCfg();
   renderSettings();
   renderSchedule();
@@ -1542,6 +1903,24 @@ async function doBind() {
 
 function applyPayload(p) {
   if (!p || !p.ok) return;
+  // 换了另一个学号登录：上一个账号的学期缓存不能留着给新账号看
+  const newStudent = (p.profile && p.profile.studentId) || '';
+  const oldStudent = (DATA && DATA.profile && DATA.profile.studentId) || '';
+  const sameAccount = !(newStudent && oldStudent && newStudent !== oldStudent);
+  if (!sameAccount) {
+    TT_CACHE = {};
+    TT_LOADING = {};
+    TT_ERROR = {};
+    CFG.viewSem = '';
+    CFG.semCal = {};
+    store.del(KEY.timetables);
+  }
+  // 把旧的当前学期课表留一份缓存：以后换学期/看往期，不用重新联网也能翻到
+  if (sameAccount && DATA && DATA.semesterId && Array.isArray(DATA.courses)) {
+    cacheTimetable(DATA.semesterId, DATA);
+  }
+  const prevCur = currentSemId();
+  const prevView = String(CFG.viewSem || '');
   DATA = p;
   SEMS = p.semesters || [];
   EXAM_CACHE = {};
@@ -1555,12 +1934,21 @@ function applyPayload(p) {
     CFG.totalWeeks = 0;
     CFG.semesterId = term;
   }
-  CFG.week = currentWeek();
+  // 之前跟随当前学期 → 跟到新的当前学期；手动选的其它学期还在列表/缓存里就保持
+  let nextView = term;
+  if (prevView && prevView !== prevCur && prevView !== term &&
+      (semByValue(prevView) || TT_CACHE[prevView])) {
+    nextView = prevView;
+  }
+  CFG.viewSem = nextView;
+  if (viewingCurrent()) CFG.week = currentWeek();
+  else if (!CFG.week || CFG.week < 1) CFG.week = 1;
   BOUND = true;
   CRED = 'ok';
   saveCfg();
   store.set(KEY.data, DATA);
   renderAll();
+  ensureViewLoaded();
 }
 
 async function probeBound() {
@@ -1626,9 +2014,14 @@ async function doUnbind() {
   DATA = null;
   SEMS = [];
   EXAM_CACHE = {};
+  TT_CACHE = {};
+  TT_LOADING = {};
+  TT_ERROR = {};
+  CFG.viewSem = '';
   BOUND = false;
   CRED = 'none';
   store.del(KEY.data);
+  store.del(KEY.timetables);
   renderAll();
   toast('已解除绑定');
 }
@@ -1675,39 +2068,64 @@ function bindEvents() {
     if (CFG.week > 1) { CFG.week--; saveCfg(); renderSchedule(); }
   });
   $('nextWeek').addEventListener('click', () => {
-    if (CFG.week < totalWeeks()) { CFG.week++; saveCfg(); renderSchedule(); }
+    if (CFG.week < viewTotalWeeks()) { CFG.week++; saveCfg(); renderSchedule(); }
   });
   $('todayBtn').addEventListener('click', () => {
-    CFG.week = currentWeek();
-    CUR_DAY = today0();
+    if (viewingCurrent()) {
+      CFG.week = currentWeek();
+      CUR_DAY = today0();
+    }
     saveCfg();
     renderSchedule();
   });
   $('viewToggle').addEventListener('click', () => {
     CFG.view = CFG.view === 'day' ? 'week' : 'day';
     if (CFG.view === 'day') {
-      const r = weekRange(CFG.week || currentWeek());
+      const r = viewWeekRange(CFG.week || (viewingCurrent() ? currentWeek() : 1));
       const today = today0();
-      CUR_DAY = (ymd(today) >= ymd(r.mon) && ymd(today) <= ymd(r.sun)) ? today : r.mon;
+      CUR_DAY = (viewingCurrent() && ymd(today) >= ymd(r.mon) && ymd(today) <= ymd(r.sun)) ? today : r.mon;
     }
     saveCfg();
     renderSchedule();
+  });
+  $('semesterSelect').addEventListener('change', () => {
+    selectSemester($('semesterSelect').value);
+  });
+  $('backCurrentSem').addEventListener('click', () => {
+    const cur = currentSemId();
+    if (cur) selectSemester(cur);
   });
   $('weekPick').addEventListener('click', openWeekSheet);
   $('weekClose').addEventListener('click', () => { $('weekSheet').hidden = true; });
   $('weekSettings').addEventListener('click', () => {
     $('weekSheet').hidden = true;
+    SETTINGS_BACK = 'schedule';
     openSub('settings');
   });
   $('btnCalendar').addEventListener('click', () => openSub('calendar'));
-  $('btnRefreshSchedule').addEventListener('click', () => doSync());
+  $('btnRefreshSchedule').addEventListener('click', () => {
+    if (!viewingCurrent()) {
+      if (BOUND === false) { showLogin(''); return; }
+      loadTimetable(viewedSemId(), { manual: true });
+      return;
+    }
+    doSync();
+  });
   $('btnRefreshStudy').addEventListener('click', () => doSync());
   $('btnRefreshNotice').addEventListener('click', () => {
     // 刷新按钮同时拉两条线：公开通知 + 门户通知（后者静默，不弹窗）
     loadNotice(true);
     syncPortalNotices();
   });
-  $('goBind1').addEventListener('click', () => { BOUND ? doSync() : showLogin(''); });
+  $('goBind1').addEventListener('click', () => {
+    const act = $('goBind1').dataset.act || '';
+    if (act === 'retrySem' || act === 'reloadSem') {
+      if (!viewingCurrent()) { loadTimetable(viewedSemId(), { manual: true }); return; }
+    }
+    if (act === 'sync') { doSync(); return; }
+    if (act === 'bind' || !BOUND) { showLogin(''); return; }
+    doSync();
+  });
   $('btnAddCourse').addEventListener('click', () => openCourseEdit(null));
 
   $('weekHead').addEventListener('click', (e) => {
@@ -1717,7 +2135,7 @@ function bindEvents() {
     if (!d) return;
     CUR_DAY = d;
     CFG.view = 'day';
-    CFG.week = weekOf(d);
+    CFG.week = viewWeekOf(d);
     saveCfg();
     renderSchedule();
   });
@@ -1816,7 +2234,7 @@ function bindEvents() {
     if (act === 'sync') doSync();
     if (act === 'bind') showLogin('');
     if (act === 'unbind') doUnbind();
-    if (act === 'settings') openSub('settings');
+    if (act === 'settings') { SETTINGS_BACK = 'me'; openSub('settings'); }
     if (act === 'times') openSub('times');
     if (act === 'checkupdate') checkUpdate(true);
     if (act === 'download') {
@@ -1833,6 +2251,7 @@ function bindEvents() {
     const b = e.target.closest('.calendar-row');
     if (!b) return;
     CFG.week = Number(b.dataset.week);
+    CUR_DAY = viewWeekRange(CFG.week).mon;
     saveCfg();
     switchTab('schedule');
   });
@@ -1847,7 +2266,7 @@ function bindEvents() {
   });
 
   $('calBack').addEventListener('click', () => switchTab('schedule'));
-  $('settingsBack').addEventListener('click', () => switchTab('me'));
+  $('settingsBack').addEventListener('click', () => switchTab(SETTINGS_BACK || 'me'));
   $('timesBack').addEventListener('click', () => switchTab('me'));
 
   $('loginClose').addEventListener('click', hideLogin);
@@ -1893,7 +2312,7 @@ function bindEvents() {
   $('ceQuick').addEventListener('click', (e) => {
     const q = e.target.closest('[data-q]');
     if (!q) return;
-    const n = totalWeeks();
+    const n = viewTotalWeeks();
     let sel = [];
     if (q.dataset.q === 'all') for (let w = 1; w <= n; w++) sel.push(w);
     if (q.dataset.q === 'odd') for (let w = 1; w <= n; w += 2) sel.push(w);
@@ -1909,8 +2328,8 @@ function bindEvents() {
 }
 
 function openWeekSheet() {
-  const n = totalWeeks();
-  const now = currentWeek();
+  const n = viewTotalWeeks();
+  const now = viewingCurrent() ? currentWeek() : 0;
   let html = '';
   for (let w = 1; w <= n; w++) {
     html += '<button class="week-cell' + (w === CFG.week ? ' on' : '') +
@@ -1938,6 +2357,7 @@ window.appBack = function () {
   }
   if (!$('courseSheet').hidden) { $('courseSheet').hidden = true; return true; }
   if (!$('weekSheet').hidden) { $('weekSheet').hidden = true; return true; }
+  if (CUR_PAGE === 'settings') { switchTab(SETTINGS_BACK || 'me'); return true; }
   if (SUBPAGES.includes(CUR_PAGE)) { switchTab(SUB_PARENT[CUR_PAGE]); return true; }
   if (CUR_PAGE !== 'schedule') { switchTab('schedule'); return true; }
   return false;
@@ -1971,12 +2391,14 @@ function boot() {
   if (DATA && DATA.semesterId) {
     CFG.examSem = CFG.examSem || DATA.semesterId;
   }
-  probeBound().then(() => {
+  probeBound().then(async () => {
     renderAll();
     if (BOUND && DATA && DATA.syncedAt &&
         (Date.now() / 1000 - DATA.syncedAt) > 12 * 3600) {
-      doSync({ silent: true });
+      await doSync({ silent: true });
     }
+    // 上次停在往期/未来学期：如果还没缓存、也不在读取中，补读一次
+    if (BOUND) ensureViewLoaded();
   });
 
   // App 内自动检查更新：12 小时最多一次，安静进行，有新版才出提示。
